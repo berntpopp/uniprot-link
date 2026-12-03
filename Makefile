@@ -1,5 +1,5 @@
 .PHONY: help install lock upgrade sync \
-        format format-check lint lint-ci lint-fix lint-loc lint-readme \
+        format format-check lint lint-ci lint-fix lint-loc lint-readme lint-all \
         typecheck test test-fast test-unit test-integration test-cov test-log-isolation \
         check ci-local precommit clean \
         dev \
@@ -69,6 +69,8 @@ test-log-isolation: ## Repeat global logging isolation tests with two xdist work
 	uv run pytest tests/unit/mcp/test_log_filters.py -q -n 2
 
 check: format lint ## Format and lint
+
+lint-all: format-check lint-ci lint-loc lint-readme typecheck ## Run all static checks without pytest
 
 ci-local: format-check lint-ci lint-loc lint-readme typecheck test-fast test-log-isolation ## Fast local CI-equivalent checks
 

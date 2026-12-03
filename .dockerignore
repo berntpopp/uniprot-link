@@ -2,13 +2,13 @@
 # Build context is the repo root (compose `context: ..`).
 
 # VCS
-.git
-.github
+.git/
+.github/
 .gitignore
 .gitattributes
 
 # Virtualenvs
-.venv
+.venv/
 venv
 env
 ENV
@@ -39,9 +39,9 @@ htmlcov
 coverage.xml
 
 # Tool caches
-.mypy_cache
-.ruff_cache
-.pytest_cache
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
 .nox
 .tox
 .cache
@@ -50,7 +50,11 @@ coverage.xml
 .pre-commit-config.yaml
 
 # Local data and database artifacts are not part of the application image.
-data
+data/
+datasets/
+corpus/
+output/
+outputs/
 *.db
 *.sqlite
 *.sqlite3

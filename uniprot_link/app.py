@@ -12,6 +12,7 @@ from uniprot_link import __version__
 from uniprot_link.buildinfo import build_info
 from uniprot_link.config import settings
 from uniprot_link.logging_config import configure_logging
+from uniprot_link.mcp import service_adapters
 from uniprot_link.services.constants import UNIPROT_RELEASE
 
 if TYPE_CHECKING:
@@ -25,6 +26,11 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
     logger.info("uniprot-link starting", host=settings.host, port=settings.port)
     yield
     logger.info("uniprot-link shutting down")
+    if service_adapters._service is not None:
+        try:
+            await service_adapters._service.client.aclose()
+        finally:
+            service_adapters.set_sparql_service(None)
 
 
 def create_app() -> FastAPI:

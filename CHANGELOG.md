@@ -6,6 +6,21 @@ versioning.
 
 ## [Unreleased]
 
+## [6.0.4] - 2026-12-03
+
+### Added
+
+- Added standardized `_meta.pagination` (`total_count`, `has_more`, `next_cursor`) across paginated protein, variant, GO term, and example query tools while preserving `_meta.next_commands`.
+
+### Fixed
+
+- Added single-flight deduplication for concurrent identical SPARQL queries in `ServiceBase._select_timed` with proper provenance fetch-time recording, and closed the shared SPARQL client on FastAPI lifespan shutdown.
+
+### Changed
+
+- Updated `python:3.14-slim` base image digest and pinned container `app` UID/GID to `999:999` in `docker/Dockerfile`; tightened `.dockerignore` and removed unused `orjson` dependency.
+- Updated vendored conformance checks for RFC 3339 UTC-Z timestamps, split CI static checks (`lint-all`) from coverage runs, pinned `uv` cache/version in the conformance workflow, and added workflow timeouts in `security.yml`.
+
 ## [6.0.3] - 2026-11-26
 
 ### Fixed

@@ -245,7 +245,7 @@ def _register_find_and_summary(mcp: FastMCP) -> None:
                     has_diseases=bool(payload.get("has_diseases")),
                     has_structure=bool(payload.get("has_structure")),
                 )
-            payload["_meta"] = {"next_commands": nxt}
+            payload.setdefault("_meta", {})["next_commands"] = nxt
             return payload
 
         return await run_mcp_tool(
@@ -369,7 +369,7 @@ def _register_sequence_and_features(mcp: FastMCP) -> None:
             # Surface hint re-queries (region / InterPro-Pfam) as the first steps.
             hints = (payload.get("domain_region_hint"), payload.get("signature_domain_hint"))
             nxt = [*(h["suggestion"] for h in hints if h and h.get("suggestion")), *nxt][:2]
-            payload["_meta"] = {"next_commands": nxt}
+            payload.setdefault("_meta", {})["next_commands"] = nxt
             return payload
 
         return await run_mcp_tool(
@@ -423,11 +423,9 @@ def _register_annotations(mcp: FastMCP) -> None:
                 position_start=position_start,
                 position_end=position_end,
             )
-            payload["_meta"] = {
-                "next_commands": after_entry_subresource(
-                    payload["accession"], "get_protein_variants", count=payload.get("count")
-                )
-            }
+            payload.setdefault("_meta", {})["next_commands"] = after_entry_subresource(
+                payload["accession"], "get_protein_variants", count=payload.get("count")
+            )
             return payload
 
         return await run_mcp_tool(
@@ -544,11 +542,9 @@ def _register_annotations(mcp: FastMCP) -> None:
     ) -> dict[str, Any]:
         async def call() -> dict[str, Any]:
             payload = await get_sparql_service().get_go_terms(accession, aspect, limit)
-            payload["_meta"] = {
-                "next_commands": after_entry_subresource(
-                    payload["accession"], "get_protein_go_terms", count=payload.get("count")
-                )
-            }
+            payload.setdefault("_meta", {})["next_commands"] = after_entry_subresource(
+                payload["accession"], "get_protein_go_terms", count=payload.get("count")
+            )
             return payload
 
         return await run_mcp_tool(

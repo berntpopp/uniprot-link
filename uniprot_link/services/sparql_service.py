@@ -13,7 +13,6 @@ from typing import Any
 from uniprot_link.api.client import RESULT_FORMATS
 from uniprot_link.exceptions import InvalidInputError, NotFoundError, ObsoleteEntryError
 from uniprot_link.mcp.untrusted_content import (
-    UntrustedText,
     enforce_untrusted_text_limits,
     fence_untrusted_text,
 )
@@ -27,8 +26,11 @@ from uniprot_link.services.constants import (
 )
 from uniprot_link.services.service_base import (
     _FEATURE_FETCH_CAP,
+    _SPARQL_MAX_OBJECTS,
+    _UNTRUSTED_SOURCE,
     _window_sequence,
     attach_isoform_context,
+    with_pagination,
 )
 from uniprot_link.services.service_find import FindProteinsServiceMixin
 from uniprot_link.services.service_taxonomy import TaxonomyServiceMixin
@@ -49,49 +51,9 @@ from uniprot_link.services.shaping_annotations import (
 )
 from uniprot_link.services.symbol_resolution import accepts_gene_symbol
 
-_UNTRUSTED_SOURCE = "uniprot"
-
-# search_sparql_query is a power tool: a legitimate SELECT can return up to
-# max_limit (10000) rows, each with several string columns, so the per-object
-# 2 MiB and 8 MiB-total BYTE ceilings are the real DoS backstop. The object-count
-# ceiling is pinned to the 8 MiB total so a normal large SELECT never trips the
-# count check before the byte total does (every fenced object is >= 1 byte).
-_SPARQL_MAX_OBJECTS = 8_388_608
-
 
 class SparqlService(FindProteinsServiceMixin, TaxonomyServiceMixin):
     """Coordinate query builders, the SPARQL client, and result shaping."""
-
-    @staticmethod
-    def _fence_sparql_rows(data: list[dict[str, Any]], query_hash: str) -> list[dict[str, Any]]:
-        """Fence every string cell of an arbitrary SELECT result set.
-
-        search_sparql_query returns ARBITRARY upstream text: a query can SELECT
-        ``rdfs:comment`` or any label into any binding, so each string scalar is
-        external prose and is wrapped as a typed ``untrusted_text`` object
-        (never a bare string). Numeric/boolean scalars are coerced values, not
-        prose, and pass through unchanged. ``record_id`` ties the cell to the
-        executed query hash + its row/binding position.
-        """
-        fenced_objects: list[UntrustedText] = []
-        fenced_rows: list[dict[str, Any]] = []
-        for i, row in enumerate(data):
-            frow: dict[str, Any] = {}
-            for var, val in row.items():
-                if isinstance(val, str):
-                    obj = fence_untrusted_text(
-                        val,
-                        source=_UNTRUSTED_SOURCE,
-                        record_id=f"sparql:{query_hash}#row{i}.{var}",
-                    )
-                    fenced_objects.append(obj)
-                    frow[var] = obj.model_dump(mode="json")
-                else:
-                    frow[var] = val
-            fenced_rows.append(frow)
-        if fenced_objects:
-            enforce_untrusted_text_limits(fenced_objects, max_objects=_SPARQL_MAX_OBJECTS)
-        return fenced_rows
 
     # --- Raw / power query --------------------------------------------------
 
@@ -153,7 +115,8 @@ class SparqlService(FindProteinsServiceMixin, TaxonomyServiceMixin):
                     "recovery": "re-run with an explicit higher LIMIT in the query, "
                     "or pass a larger `limit`.",
                 }
-            return payload
+            is_trunc = "truncated" in payload
+            return with_pagination(payload, None if is_trunc else len(data), is_trunc)
         # Raw RDF/CSV/XML/turtle serialization is arbitrary upstream text -- fence
         # the whole blob as a single untrusted_text object (byte_length stays the
         # raw serialized length for the caller).
@@ -388,10 +351,10 @@ class SparqlService(FindProteinsServiceMixin, TaxonomyServiceMixin):
             grouped, names = S.shape_cross_references(xj), S.shape_xref_names(xj)
             if sig_hint := signature_domain_hint(acc, grouped, names):
                 payload["signature_domain_hint"] = sig_hint
-        return attach_isoform_context(
-            {**payload, "features": projected},
-            accession,
-            acc,
+        return with_pagination(
+            attach_isoform_context({**payload, "features": projected}, accession, acc),
+            len(all_features),
+            len(all_features) > len(features),
         )
 
     @accepts_gene_symbol
@@ -438,6 +401,8 @@ class SparqlService(FindProteinsServiceMixin, TaxonomyServiceMixin):
         # The SPARQL LIMIT caps pre-merge rows; compare against the raw row count
         # (not the merged variant count) so truncation is never under-reported.
         page_full = len(S.rows(data_json)) >= limit
+        total_count: int | None = len(variants)
+        has_more = False
         if fence_cut or page_full:
             total: int | None = len(all_variants)
             if page_full:
@@ -449,6 +414,8 @@ class SparqlService(FindProteinsServiceMixin, TaxonomyServiceMixin):
                         position_end=position_end,
                     )
                 )
+            total_count = total
+            has_more = total > len(variants) if total is not None else True
             payload["truncated"] = {
                 "returned": len(variants),
                 **({"total": total} if total is not None else {}),
@@ -456,10 +423,10 @@ class SparqlService(FindProteinsServiceMixin, TaxonomyServiceMixin):
                 "recovery": "raise `limit`, or set disease_associated_only=true to focus on "
                 "disease-linked variants.",
             }
-        return attach_isoform_context(
-            {**payload, "variants": projected},
-            accession,
-            acc,
+        return with_pagination(
+            attach_isoform_context({**payload, "variants": projected}, accession, acc),
+            total_count,
+            has_more,
         )
 
     @accepts_gene_symbol
@@ -542,7 +509,12 @@ class SparqlService(FindProteinsServiceMixin, TaxonomyServiceMixin):
         grouped = S.shape_go_terms(data_json)
         projected = S.project_go_terms(grouped, aspect=aspect, limit=max(0, int(limit)))
         acc = Q.validate_accession(accession).split("-")[0]
-        return attach_isoform_context({"accession": acc, **projected, **qmeta}, accession, acc)
+        total = sum(projected["count_by_aspect"].values())
+        return with_pagination(
+            attach_isoform_context({"accession": acc, **projected, **qmeta}, accession, acc),
+            total,
+            total > projected["count"],
+        )
 
     async def map_identifiers(
         self,
@@ -577,7 +549,12 @@ class SparqlService(FindProteinsServiceMixin, TaxonomyServiceMixin):
         """Search the curated SPARQL example catalog."""
         limit = Q.clamp_limit(limit, default=25, maximum=126)
         examples = S.shape_example_list(await self._select(Q.search_example_queries(text, limit)))
-        return {"count": len(examples), "query_text": text, "examples": examples}
+        has_more = len(examples) >= limit
+        return with_pagination(
+            {"count": len(examples), "query_text": text, "examples": examples},
+            None if has_more else len(examples),
+            has_more,
+        )
 
     async def get_example(self, example_iri: str) -> dict[str, Any]:
         """Fetch one curated example's full query text and metadata."""

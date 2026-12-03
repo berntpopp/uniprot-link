@@ -14,7 +14,7 @@ from typing import Any
 from uniprot_link.exceptions import InvalidInputError
 from uniprot_link.services import queries as Q
 from uniprot_link.services import shaping as S
-from uniprot_link.services.service_base import ServiceBase, _sort_by_mnemonic
+from uniprot_link.services.service_base import ServiceBase, _sort_by_mnemonic, with_pagination
 from uniprot_link.services.taxon_resolution import TaxonResolutionMixin
 
 
@@ -94,7 +94,9 @@ class FindProteinsServiceMixin(TaxonResolutionMixin, ServiceBase):
                 "reason": f"page limit {limit} reached",
                 "recovery": f"call again with offset={offset + limit}.",
             }
-        return payload
+            has_more = total > offset + len(proteins) if total is not None else True
+            return with_pagination(payload, total, has_more)
+        return with_pagination(payload, offset + len(proteins), False)
 
     async def find_proteins_batch(
         self,

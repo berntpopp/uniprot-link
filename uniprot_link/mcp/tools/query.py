@@ -74,7 +74,7 @@ def register_query_tools(mcp: FastMCP) -> None:
                 limit=limit,
                 timeout=float(timeout_seconds) if timeout_seconds else None,
             )
-            payload["_meta"] = {"next_commands": after_search_sparql(payload)}
+            payload.setdefault("_meta", {})["next_commands"] = after_search_sparql(payload)
             return payload
 
         return await run_mcp_tool(
@@ -111,7 +111,9 @@ def register_query_tools(mcp: FastMCP) -> None:
             payload = await service.search_examples(text, limit)
             ids = [e["example_id"] for e in payload["examples"][:3] if e.get("example_id")]
             if ids:
-                payload["_meta"] = {"next_commands": [cmd("get_example_query", example_id=ids[0])]}
+                payload.setdefault("_meta", {})["next_commands"] = [
+                    cmd("get_example_query", example_id=ids[0])
+                ]
             return payload
 
         return await run_mcp_tool(

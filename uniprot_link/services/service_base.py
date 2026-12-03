@@ -9,10 +9,16 @@ Split out of :mod:`sparql_service` to keep each module within the repo's
 
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from uniprot_link.mcp.untrusted_content import (
+    UntrustedText,
+    enforce_untrusted_text_limits,
+    fence_untrusted_text,
+)
 from uniprot_link.provenance import note_fetch
 from uniprot_link.services import shaping as S
 
@@ -25,6 +31,8 @@ if TYPE_CHECKING:
 # Python, so the truncation envelope can report the TRUE total (F4).
 _FEATURE_FETCH_CAP = 1000
 _SEQUENCE_PREVIEW = 30
+_UNTRUSTED_SOURCE = "uniprot"
+_SPARQL_MAX_OBJECTS = 8_388_608
 
 
 def _sort_by_mnemonic(proteins: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -82,6 +90,20 @@ def _window_sequence(seq: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def with_pagination(
+    payload: dict[str, Any], total_count: int | None, has_more: bool
+) -> dict[str, Any]:
+    """Attach canonical ``_meta.pagination`` without altering existing keys."""
+    meta = dict(payload.get("_meta") or {})
+    meta["pagination"] = {
+        "total_count": total_count,
+        "has_more": has_more,
+        "next_cursor": None,
+    }
+    payload["_meta"] = meta
+    return payload
+
+
 class _TTLCache:
     """Tiny in-process TTL cache for ``(query, format)`` -> result payloads."""
 
@@ -103,12 +125,18 @@ class _TTLCache:
         note_fetch(fetched_at)  # a hit keeps the time of the fetch that filled it
         return value
 
-    def put(self, key: str, value: Any) -> None:
+    def put(self, key: str, value: Any, *, fetched_at: datetime | None = None) -> None:
         if self._maxsize <= 0:
             return
-        if len(self._store) >= self._maxsize:
+        if key in self._store:
+            self._store.pop(key)
+        elif len(self._store) >= self._maxsize:
             self._store.pop(next(iter(self._store)), None)
-        self._store[key] = (time.monotonic() + self._ttl, value, datetime.now(UTC))
+        self._store[key] = (
+            time.monotonic() + self._ttl,
+            value,
+            fetched_at or datetime.now(UTC),
+        )
 
 
 class ServiceBase:
@@ -119,6 +147,17 @@ class ServiceBase:
         self.client = client
         self.config = config
         self._cache = _TTLCache(maxsize=512, ttl=3600)
+        self._inflight: dict[
+            tuple[str, float | None], asyncio.Task[tuple[dict[str, Any] | None, float, datetime]]
+        ] = {}
+
+    async def _execute_and_cache(
+        self, cache_key: str, query: str, timeout: float | None
+    ) -> tuple[dict[str, Any] | None, float, datetime]:
+        result = await self.client.execute(query, result_format="json", timeout=timeout)
+        fetched_at = datetime.now(UTC)
+        self._cache.put(cache_key, result.json, fetched_at=fetched_at)
+        return result.json, round(result.elapsed_ms, 1), fetched_at
 
     async def _select_timed(
         self, query: str, *, timeout: float | None = None
@@ -128,9 +167,29 @@ class ServiceBase:
         cached: dict[str, Any] | None = self._cache.get(cache_key)
         if cached is not None:
             return cached, {"elapsed_ms": 0.0, "cached": True}
-        result = await self.client.execute(query, result_format="json", timeout=timeout)
-        self._cache.put(cache_key, result.json)
-        return result.json, {"elapsed_ms": round(result.elapsed_ms, 1), "cached": False}
+
+        inflight_key = (cache_key, timeout)
+        inflight = self._inflight.get(inflight_key)
+        if inflight is not None:
+            data, elapsed_ms, fetched_at = await asyncio.shield(inflight)
+            note_fetch(fetched_at)
+            return data, {"elapsed_ms": elapsed_ms, "cached": True}
+
+        task: asyncio.Task[tuple[dict[str, Any] | None, float, datetime]] = asyncio.create_task(
+            self._execute_and_cache(cache_key, query, timeout)
+        )
+        self._inflight[inflight_key] = task
+
+        def _cleanup(done: asyncio.Task[Any]) -> None:
+            if self._inflight.get(inflight_key) is done:
+                self._inflight.pop(inflight_key, None)
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(_cleanup)
+        data, elapsed_ms, fetched_at = await asyncio.shield(task)
+        note_fetch(fetched_at)
+        return data, {"elapsed_ms": elapsed_ms, "cached": False}
 
     async def _select(self, query: str, *, timeout: float | None = None) -> dict[str, Any] | None:
         """Execute a SELECT/ASK and return its parsed JSON (cached)."""
@@ -141,3 +200,26 @@ class ServiceBase:
         """Run a ``COUNT(... AS ?n)`` query and return the integer, or ``None``."""
         rows = S.rows(await self._select(count_query))
         return int(rows[0]["n"]) if rows and "n" in rows[0] else None
+
+    @staticmethod
+    def _fence_sparql_rows(data: list[dict[str, Any]], query_hash: str) -> list[dict[str, Any]]:
+        """Fence every string cell of an arbitrary SELECT result set."""
+        fenced_objects: list[UntrustedText] = []
+        fenced_rows: list[dict[str, Any]] = []
+        for i, row in enumerate(data):
+            frow: dict[str, Any] = {}
+            for var, val in row.items():
+                if isinstance(val, str):
+                    obj = fence_untrusted_text(
+                        val,
+                        source=_UNTRUSTED_SOURCE,
+                        record_id=f"sparql:{query_hash}#row{i}.{var}",
+                    )
+                    fenced_objects.append(obj)
+                    frow[var] = obj.model_dump(mode="json")
+                else:
+                    frow[var] = val
+            fenced_rows.append(frow)
+        if fenced_objects:
+            enforce_untrusted_text_limits(fenced_objects, max_objects=_SPARQL_MAX_OBJECTS)
+        return fenced_rows
