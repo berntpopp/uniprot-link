@@ -11,6 +11,7 @@ from uniprot_link.services.queries.examples import (
     search_example_queries,
 )
 from uniprot_link.services.queries.proteins import (
+    XREF_ROW_CAP,
     entry_status,
     find_proteins,
     map_identifiers,
@@ -44,6 +45,7 @@ from uniprot_link.services.queries.validation import (
 )
 
 __all__ = [
+    "XREF_ROW_CAP",
     "clamp_limit",
     "classify_sparql_operation",
     "entry_status",

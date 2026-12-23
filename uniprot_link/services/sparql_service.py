@@ -115,6 +115,12 @@ class SparqlService(FindProteinsServiceMixin, TaxonomyServiceMixin):
                     "recovery": "re-run with an explicit higher LIMIT in the query, "
                     "or pass a larger `limit`.",
                 }
+            elif not injected and prepared != query and len(data) >= self.config.max_limit:
+                payload["truncated"] = {
+                    "returned": len(data),
+                    "reason": f"LIMIT lowered to the server maximum {self.config.max_limit}",
+                    "recovery": "page through the rest with OFFSET, or narrow the query.",
+                }
             is_trunc = "truncated" in payload
             return with_pagination(payload, None if is_trunc else len(data), is_trunc)
         # Raw RDF/CSV/XML/turtle serialization is arbitrary upstream text -- fence
@@ -468,6 +474,8 @@ class SparqlService(FindProteinsServiceMixin, TaxonomyServiceMixin):
         grouped = S.shape_cross_references(data_json, short=short)
         names = S.shape_xref_names(data_json, short=short)
         projected = S.project_cross_references(grouped, mode=response_mode, names=names)
+        if len(S.rows(data_json)) >= Q.XREF_ROW_CAP:
+            projected["has_more"] = True  # total/counts cover the fetched rows only
         acc = Q.validate_accession(accession).split("-")[0]
         payload: dict[str, Any] = {"accession": acc, **projected, **qmeta}
         # F2: an explicit `databases` filter must never silently read as "no data".

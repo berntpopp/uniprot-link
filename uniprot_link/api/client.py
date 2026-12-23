@@ -48,6 +48,9 @@ RESULT_FORMATS: dict[str, tuple[str, bool]] = {
 _HTTP_BAD_REQUEST = 400
 _HTTP_TOO_MANY_REQUESTS = 429
 _HTTP_SERVER_ERROR = 500
+# The only other client errors caused by the query itself; any other 4xx (403, 404,
+# 408, ...) is the endpoint refusing or failing, never something the caller can fix.
+_HTTP_QUERY_ERRORS = frozenset({413, 414, 422})
 
 
 @dataclass(slots=True)
@@ -155,9 +158,9 @@ class SparqlClient:
             timeout: Optional per-call timeout override (seconds).
 
         Raises:
-            QuerySyntaxError: The endpoint returned HTTP 400.
+            QuerySyntaxError: The endpoint rejected the query (HTTP 400/413/414/422).
             RateLimitError: The endpoint returned HTTP 429.
-            ServiceUnavailableError: The endpoint returned HTTP 5xx.
+            ServiceUnavailableError: Any other HTTP error, or an unreadable body.
             QueryTimeoutError: The request exceeded the timeout.
         """
         accept, is_json = RESULT_FORMATS.get(result_format, RESULT_FORMATS["json"])
@@ -206,8 +209,10 @@ class SparqlClient:
                             await asyncio.sleep(self.config.retry_delay * (2**attempt))
                             continue
                         raise ServiceUnavailableError(f"Endpoint returned HTTP {status}.")
-                    if status >= _HTTP_BAD_REQUEST:
+                    if status in _HTTP_QUERY_ERRORS:
                         raise QuerySyntaxError(f"Endpoint returned HTTP {status}.")
+                    if status >= _HTTP_BAD_REQUEST:
+                        raise ServiceUnavailableError(f"Endpoint returned HTTP {status}.")
 
                     # Success: read the body under the byte cap (fail closed, never
                     # truncate) before any decode/parse.
@@ -240,8 +245,12 @@ class SparqlClient:
                     elapsed_ms=round(elapsed_ms, 1),
                 )
 
+            try:
+                parsed = json.loads(body) if is_json else None
+            except ValueError as exc:
+                # A 200 with a cut-off or non-JSON body is an endpoint failure.
+                raise ServiceUnavailableError("Endpoint returned an unreadable body.") from exc
             note_fetch()
-            parsed = json.loads(body) if is_json else None
             return SparqlResult(
                 format=result_format,
                 content_type=content_type,

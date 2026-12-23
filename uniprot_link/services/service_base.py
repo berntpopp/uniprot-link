@@ -24,12 +24,13 @@ from uniprot_link.services import shaping as S
 
 if TYPE_CHECKING:
     from uniprot_link.api.client import SparqlClient
-    from uniprot_link.config import SparqlEndpointConfig
+    from uniprot_link.config import CacheConfigModel, SparqlEndpointConfig
 
 # Features are fetched up to this cap (bound on one accession -- a single QLever
 # plan regardless of the integer), then sliced to the caller's display `limit` in
-# Python, so the truncation envelope can report the TRUE total (F4).
-_FEATURE_FETCH_CAP = 1000
+# Python, so the truncation envelope can report the TRUE total (F4). It must exceed
+# the largest entry (titin Q8WZ42 has ~1400 features), or the total is the cap itself.
+_FEATURE_FETCH_CAP = 10_000
 _SEQUENCE_PREVIEW = 30
 _UNTRUSTED_SOURCE = "uniprot"
 _SPARQL_MAX_OBJECTS = 8_388_608
@@ -142,11 +143,19 @@ class _TTLCache:
 class ServiceBase:
     """Cache + SPARQL-execution primitives shared by the SPARQL service."""
 
-    def __init__(self, client: SparqlClient, config: SparqlEndpointConfig) -> None:
-        """Build the service around a client and endpoint configuration."""
+    def __init__(
+        self,
+        client: SparqlClient,
+        config: SparqlEndpointConfig,
+        cache: CacheConfigModel | None = None,
+    ) -> None:
+        """Build the service around a client, endpoint and (optional) cache configuration."""
         self.client = client
         self.config = config
-        self._cache = _TTLCache(maxsize=512, ttl=3600)
+        self._cache = _TTLCache(
+            maxsize=cache.size if cache is not None else 512,
+            ttl=cache.ttl if cache is not None else 3600,
+        )
         self._inflight: dict[
             tuple[str, float | None], asyncio.Task[tuple[dict[str, Any] | None, float, datetime]]
         ] = {}

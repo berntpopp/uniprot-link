@@ -41,7 +41,11 @@ ORDER BY ?depth"""
 
 
 def resolve_taxon_by_name(name: str, limit: int = 10) -> str:
-    """Build a SELECT resolving a scientific/common name to taxon ids (with rank)."""
+    """Build a SELECT resolving a scientific/common name to taxon ids (with rank).
+
+    The ranking happens in the ORDER BY, not after the LIMIT: a genus name matches
+    thousands of taxa by substring, so an alphabetical cut would drop the exact match.
+    """
     n = escape_literal(name.strip())
     return f"""{prefix_block()}
 SELECT ?taxon ?scientificName ?commonName ?rank
@@ -53,7 +57,9 @@ WHERE {{
          LCASE(?commonName) = LCASE("{n}") ||
          CONTAINS(LCASE(?scientificName), LCASE("{n}")))
 }}
-ORDER BY ?scientificName
+ORDER BY DESC(LCASE(?scientificName) = LCASE("{n}"))
+         DESC(LCASE(COALESCE(?commonName, "")) = LCASE("{n}"))
+         STRLEN(?scientificName) ?scientificName
 LIMIT {limit}"""
 
 
