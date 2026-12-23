@@ -6,6 +6,23 @@ versioning.
 
 ## [Unreleased]
 
+## [6.0.5] - 2026-12-23
+
+### Fixed
+
+- `get_cross_references` no longer cuts large entries at 2000 rows while reporting `has_more: false`: P0DTD1 returned 26 of its 36 databases with matching wrong `total`/`counts`. The row cap is now 20000 and a result that reaches it reports `has_more: true`.
+- `get_protein_features` reports the true total for entries with more than 1000 features (titin, Q8WZ42); it previously reported the 1000-row fetch cap as the total.
+- `get_taxon` ranks name matches in the query instead of after an alphabetical `LIMIT 10`, so an exact name such as `Streptococcus` or `Vibrio` is no longer cut off by its substring matches.
+- `find_proteins` no longer fails or waits when the speculative unreviewed (TrEMBL) leg times out for a page the reviewed segment already fills, nor when only the optional grand total query fails; the page is returned with `total_count: null`. `reviewed_hint` past the first page now counts the entries on that page.
+- `search_sparql_query` reports `truncated` when an explicit `LIMIT` above the server maximum was lowered and the lowered cap was reached.
+- An endpoint 403/404/408 and an unreadable HTTP 200 body are reported as `upstream_unavailable` instead of `invalid_input` or `internal`.
+- The documented `UNIPROT_LINK_CACHE__SIZE` and `UNIPROT_LINK_CACHE__TTL` settings now take effect; they were ignored.
+- The daily live-endpoint workflow is no longer cancelled by its own 20-minute job limit on slow endpoint days, prints per-test progress, and its alias test reads the enveloped payload.
+
+### Changed
+
+- Updated locked dependencies and the CodeQL action.
+
 ## [6.0.4] - 2026-12-03
 
 ### Added
