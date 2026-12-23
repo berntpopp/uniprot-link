@@ -329,7 +329,7 @@ def protein_features(
     was ~5x slower on QLever (e.g. 11s vs 2s for a single domain filter).
 
     ``limit`` only changes the trailing LIMIT integer (not the join shape), so it
-    does not alter QLever's plan; the service clamps it to [1, 1000].
+    does not alter QLever's plan; the service passes its fetch cap and slices in Python.
 
     Features are entry-level: an isoform accession (``P05067-2``) is normalised to
     the base entry so the anchor is real (F1 — anchoring on the isoform IRI matched
@@ -487,6 +487,11 @@ WHERE {{
 ORDER BY ?diseaseLabel"""
 
 
+# The largest entries carry several thousand xref rows (P0DTD1: 3974); the service
+# reports a result that reaches this cap as incomplete.
+XREF_ROW_CAP = 20_000
+
+
 def protein_cross_references(accession: str, databases: list[str] | None = None) -> str:
     """Build a SELECT for cross-references grouped by database.
 
@@ -512,7 +517,7 @@ WHERE {{
   BIND(REPLACE(STR(?db), "^.*/", "") AS ?database)
 }}
 ORDER BY ?database
-LIMIT 2000"""
+LIMIT {XREF_ROW_CAP}"""
 
 
 def protein_go_terms(accession: str) -> str:

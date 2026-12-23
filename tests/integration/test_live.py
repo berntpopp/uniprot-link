@@ -432,5 +432,5 @@ async def test_pnkp_resolves_in_one_call_with_taxon_alias() -> None:
     env = sc if isinstance(sc, dict) else json.loads(result.content[0].text)
     assert env["success"] is True
     assert env["_meta"]["argument_aliases_applied"] == [["taxon", "organism_taxon"]]
-    accessions = [p["accession"] for p in env["proteins"]]
+    accessions = [p["accession"] for p in env["result"]["proteins"]]
     assert "Q96T60" in accessions

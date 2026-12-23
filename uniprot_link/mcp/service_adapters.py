@@ -14,7 +14,7 @@ def get_sparql_service() -> SparqlService:
     global _service
     if _service is None:
         client = SparqlClient(settings.sparql)
-        _service = SparqlService(client, settings.sparql)
+        _service = SparqlService(client, settings.sparql, settings.cache)
     return _service
 
 

@@ -59,7 +59,7 @@ test-unit: ## Run unit tests
 	uv run pytest tests -q -m "not integration"
 
 test-integration: ## Run live-endpoint integration tests
-	uv run pytest tests -q -m "integration"
+	uv run pytest tests -v --durations=10 -m "integration"
 
 test-cov: ## Run tests with coverage
 	uv run pytest tests -m "not integration" --cov=uniprot_link --cov-report=term-missing --cov-report=html

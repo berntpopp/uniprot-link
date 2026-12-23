@@ -11,7 +11,12 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from uniprot_link.exceptions import InvalidInputError
+from uniprot_link.exceptions import (
+    InvalidInputError,
+    QueryTimeoutError,
+    RateLimitError,
+    ServiceUnavailableError,
+)
 from uniprot_link.services import queries as Q
 from uniprot_link.services import shaping as S
 from uniprot_link.services.service_base import ServiceBase, _sort_by_mnemonic, with_pagination
@@ -79,15 +84,21 @@ class FindProteinsServiceMixin(TaxonResolutionMixin, ServiceBase):
             # F9: disclose how many of the (reviewed-first) results are Swiss-Prot,
             # so a gene page dominated by TrEMBL is never mistaken for "all there is".
             payload["reviewed_count"] = reviewed_count
-            if len(proteins) > reviewed_count:
+            # The hint is about THIS page: past offset 0 the segment total differs.
+            on_page = sum(1 for p in proteins if p.get("reviewed"))
+            if len(proteins) > on_page:
                 payload["reviewed_hint"] = (
-                    f"{reviewed_count} of the returned entries are reviewed (Swiss-Prot); "
+                    f"{on_page} of the returned entries are reviewed (Swiss-Prot); "
                     "pass reviewed=true to exclude unreviewed TrEMBL entries."
                 )
         if len(proteins) >= limit:
             # A grand COUNT (anchors only; reviewed honored) gives the true total --
             # run only on a full page, so the common single-page call pays nothing.
-            total = await self._count(Q.find_proteins(reviewed=reviewed, count=True, **kwargs))
+            # The page is already complete, so a failed COUNT costs the total, not the page.
+            try:
+                total = await self._count(Q.find_proteins(reviewed=reviewed, count=True, **kwargs))
+            except QueryTimeoutError, RateLimitError, ServiceUnavailableError:
+                total = None
             payload["truncated"] = {
                 "returned": len(proteins),
                 **({"total": total} if total is not None else {}),
@@ -199,26 +210,36 @@ class FindProteinsServiceMixin(TaxonResolutionMixin, ServiceBase):
         The reviewed COUNT, the reviewed fill, and a speculative unreviewed fill are
         issued together, so wall-clock is the slowest single leg rather than their
         sum (the gene "no reviewed" worst case ~10s -> ~slowest-leg, live-verified).
-        The unreviewed leg is only consumed when the reviewed segment does not fill
-        the page; for the common spill case (1 Swiss-Prot + many TrEMBL) the same
-        three queries ran sequentially before, so this adds a leg only when the
-        reviewed segment alone already fills the page.
+        The unreviewed leg is speculative: it is awaited only when the reviewed
+        segment does not fill the page, so a slow or failing TrEMBL scan can neither
+        delay nor fail a page that never needed it.
         """
-        (count_json, m_c), (rev_json, m_r), (unrev_json, m_u) = await asyncio.gather(
+        primary = asyncio.gather(
             self._select_timed(Q.find_proteins(reviewed=True, count=True, **anchors)),
             self._select_timed(Q.find_proteins(reviewed=True, limit=limit, offset=0, **anchors)),
-            self._select_timed(Q.find_proteins(reviewed=False, limit=limit, offset=0, **anchors)),
         )
-        cr_rows = S.rows(count_json)
-        cr = int(cr_rows[0]["n"]) if cr_rows and "n" in cr_rows[0] else 0
-        collected = _sort_by_mnemonic(S.shape_find_proteins(rev_json))
-        cached = m_c["cached"] and m_r["cached"]
-        remaining = limit - len(collected)
-        if remaining > 0:
-            collected.extend(_sort_by_mnemonic(S.shape_find_proteins(unrev_json))[:remaining])
-            cached = cached and m_u["cached"]
-        elapsed = round(max(m_c["elapsed_ms"], m_r["elapsed_ms"], m_u["elapsed_ms"]), 1)
-        return collected, {"elapsed_ms": elapsed, "cached": cached}, cr
+        speculative = asyncio.create_task(
+            self._select_timed(Q.find_proteins(reviewed=False, limit=limit, offset=0, **anchors))
+        )
+        try:
+            (count_json, m_c), (rev_json, m_r) = await primary
+            cr_rows = S.rows(count_json)
+            cr = int(cr_rows[0]["n"]) if cr_rows and "n" in cr_rows[0] else 0
+            collected = _sort_by_mnemonic(S.shape_find_proteins(rev_json))
+            cached = m_c["cached"] and m_r["cached"]
+            elapsed = max(m_c["elapsed_ms"], m_r["elapsed_ms"])
+            remaining = limit - len(collected)
+            if remaining > 0:
+                unrev_json, m_u = await speculative
+                collected.extend(_sort_by_mnemonic(S.shape_find_proteins(unrev_json))[:remaining])
+                cached = cached and m_u["cached"]
+                elapsed = max(elapsed, m_u["elapsed_ms"])
+        finally:
+            if not speculative.done():
+                speculative.cancel()
+            elif not speculative.cancelled():
+                speculative.exception()  # mark an unused leg's failure as retrieved
+        return collected, {"elapsed_ms": round(elapsed, 1), "cached": cached}, cr
 
     async def _find_reviewed_first(
         self, anchors: dict[str, Any], limit: int, offset: int

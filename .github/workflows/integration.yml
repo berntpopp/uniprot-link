@@ -20,7 +20,9 @@ jobs:
   integration:
     name: make test-integration (live UniProt SPARQL endpoint)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Up to ~50 multi-query tests, each query bounded by its own 40 s deadline: on a slow
+    # endpoint day the suite needs well over 20 minutes to finish and name its failures.
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
