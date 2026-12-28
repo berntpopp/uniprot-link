@@ -1588,7 +1588,7 @@ wheels = [
 
 [[package]]
 name = "uniprot-link"
-version = "6.0.5"
+version = "6.0.6"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
