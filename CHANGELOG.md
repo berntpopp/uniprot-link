@@ -6,6 +6,14 @@ versioning.
 
 ## [Unreleased]
 
+## [6.0.6] - 2026-12-28
+
+### Changed
+
+- Migrated `docker/docker-compose.npm.yml` to GeneFoundry Deploy Contract Standard v1:
+  literal project name (`uniprot-link`), unified `${GF_IMAGE:-${UNIPROT_LINK_IMAGE}}`
+  image reference, and external proxy network only (dropped single-service internal network).
+
 ## [6.0.5] - 2026-12-23
 
 ### Fixed

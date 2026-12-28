@@ -75,3 +75,24 @@ def test_release_compose_files_never_declare_a_user() -> None:
                 "release stack (container-release.json) and the shared release gate "
                 "forbids 'user' there"
             )
+
+
+def test_npm_overlay_conforms_to_deploy_contract_v1() -> None:
+    """The deployed overlay is standalone, named for the repo, and follows C1/C2/C3/C6."""
+    manifest = json.loads(RELEASE_MANIFEST.read_text(encoding="utf-8"))
+    assert manifest["service"]["deployed_compose_files"] == ["docker/docker-compose.npm.yml"]
+
+    raw_text = NPM_COMPOSE.read_text(encoding="utf-8")
+    assert "!reset" not in raw_text
+    assert "!override" not in raw_text
+
+    compose = _load(NPM_COMPOSE)
+    assert compose["name"] == "uniprot-link"
+
+    service = compose["services"]["uniprot_link"]
+    assert service["image"] == "${GF_IMAGE:-${UNIPROT_LINK_IMAGE}}"
+    assert "build" not in service
+    assert "ports" not in service
+    assert service["networks"] == ["npm_proxy_network"]
+    assert list(compose["networks"]) == ["npm_proxy_network"]
+    assert compose["networks"]["npm_proxy_network"]["external"] is True
